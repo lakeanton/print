@@ -24,6 +24,9 @@ select{background:var(--panel);color:var(--ink);width:100%}
 details{background:var(--panel);border-radius:12px;padding:10px 12px;margin-top:12px}
 summary{cursor:pointer;font-weight:600}
 label{display:block;font-size:13px;color:var(--mute);margin:10px 0 4px}
+input[type=text]{font:inherit;font-size:16px;width:100%;min-height:48px;border-radius:12px;border:0;padding:0 12px;background:var(--panel);color:var(--ink);outline:1px solid #3a4148}
+label.chk{display:flex;align-items:center;gap:10px;font-size:15px;color:var(--ink);min-height:44px;margin-top:8px}
+label.chk input{width:22px;height:22px}
 canvas{width:100%;background:#fff;border-radius:6px;margin-top:10px}
 #log{font:12px/1.35 monospace;color:var(--mute);max-height:140px;overflow:auto;white-space:pre-wrap;margin-top:8px}
 .help{font-size:14px;color:var(--mute)}
@@ -59,9 +62,15 @@ canvas{width:100%;background:#fff;border-radius:6px;margin-top:10px}
     <option value="50x20">50 × 20 мм</option>
     <option value="40x30">40 × 30 мм</option>
     <option value="40x20">40 × 20 мм</option>
+    <option value="30x20">30 × 20 мм</option>
+    <option value="30x15">30 × 15 мм</option>
+    <option value="25x15">25 × 15 мм</option>
     <option value="50x50">50 × 50 мм</option>
     <option value="40x60">40 × 60 мм</option>
   </select>
+  <label for="ftext">Текст второй строки (мелко, под номером)</label>
+  <input id="ftext" type="text" placeholder="например: Склад 2">
+  <label class="chk"><input id="fdate" type="checkbox"> Печатать текущую дату и время (18 дек. 11:20)</label>
   <label for="density">Плотность печати (1 светлее, 5 темнее)</label>
   <select id="density">
     <option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option>
@@ -108,6 +117,17 @@ function render() {
   drawLabel();
 }
 
+const MONTHS = ['янв.','фев.','мар.','апр.','мая','июн.','июл.','авг.','сен.','окт.','ноя.','дек.'];
+function nowText() {
+  const d = new Date(), p = n => String(n).padStart(2, '0');
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function footerText() {
+  const parts = [$('ftext').value.trim()];
+  if ($('fdate').checked) parts.push(nowText());
+  return parts.filter(Boolean).join(' ');
+}
+
 function labelSize() {
   const [w, h] = $('size').value.split('x').map(Number);
   return { w: Math.min(HEAD_PX, Math.round(w * DPMM)), h: Math.round(h * DPMM) };
@@ -120,14 +140,31 @@ function drawLabel() {
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
   const text = buffer || '';
   if (!text) return;
-  const pad = Math.round(2.5 * DPMM);
-  let size = h - pad * 2;
-  ctx.font = `bold ${size}px Arial, sans-serif`;
-  const tw = ctx.measureText(text).width;
-  if (tw > w - pad * 2) size = Math.floor(size * (w - pad * 2) / tw);
-  ctx.font = `bold ${size}px Arial, sans-serif`;
+  const pad = Math.round(1.5 * DPMM), maxW = w - pad * 2, availH = h - pad * 2;
+  const sub = footerText();
   ctx.fillStyle = '#000'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText(text, w / 2, h / 2 + size * 0.04);
+  // подбор размера шрифта, чтобы строка влезла по ширине
+  const fit = (t, size, weight) => {
+    ctx.font = `${weight} ${size}px Arial, sans-serif`;
+    const tw = ctx.measureText(t).width;
+    if (tw > maxW) size = Math.floor(size * maxW / tw);
+    ctx.font = `${weight} ${size}px Arial, sans-serif`;
+    return size;
+  };
+  if (sub) {
+    const gap = Math.round(0.8 * DPMM);
+    const subSize = fit(sub, Math.round(availH * 0.24), 'bold');
+    const bigSize = fit(text, availH - subSize - gap, 'bold');
+    // по вертикали центрируем блок из двух строк
+    const blockH = bigSize + gap + subSize, top = pad + (availH - blockH) / 2;
+    ctx.font = `bold ${bigSize}px Arial, sans-serif`;
+    ctx.fillText(text, w / 2, top + bigSize / 2 + bigSize * 0.04);
+    ctx.font = `bold ${subSize}px Arial, sans-serif`;
+    ctx.fillText(sub, w / 2, top + bigSize + gap + subSize / 2);
+  } else {
+    const size = fit(text, availH, 'bold');
+    ctx.fillText(text, w / 2, h / 2 + size * 0.04);
+  }
   // убрать полутона: только чёрный и белый
   const img = ctx.getImageData(0, 0, w, h), d = img.data;
   for (let i = 0; i < d.length; i += 4) { const v = d[i] < 128 ? 0 : 255; d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255; }
@@ -279,12 +316,21 @@ $('btConnect').onclick = connect;
 $('btMic').onclick = () => listening ? stopListening() : startListening();
 $('btClear').onclick = () => apply([{ cmd: 'clear' }]);
 $('btPrint').onclick = () => doPrint();
-$('size').onchange = drawLabel;
-try { const s = localStorage.getItem('nb-size'); if (s) $('size').value = s; $('size').addEventListener('change', () => localStorage.setItem('nb-size', $('size').value)); } catch (e) {}
+// сохранение настроек в браузере
+for (const id of ['size', 'density', 'ltype', 'ftext', 'fdate']) {
+  const el = $(id), key = 'nb-' + id, isChk = el.type === 'checkbox';
+  try { const v = localStorage.getItem(key); if (v !== null) isChk ? (el.checked = v === '1') : (el.value = v); } catch (e) {}
+  el.addEventListener(isChk ? 'change' : 'input', () => {
+    try { localStorage.setItem(key, isChk ? (el.checked ? '1' : '0') : el.value); } catch (e) {}
+    drawLabel();
+  });
+  el.addEventListener('change', drawLabel);
+}
+setInterval(() => { if (buffer && $('fdate').checked) drawLabel(); }, 30000);
 render();
 if (!NB) setStatus('Ошибка: библиотека принтера не загрузилась');
 
-window.__parse = parse; // для проверки
+window.__parse = parse; window.__set = t => { buffer = t; render(); }; // для проверки
 }
 </script>
 </body>
